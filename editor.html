@@ -113,11 +113,12 @@
       <div id="tl-inner">
         <div id="ruler"></div>
         <div id="track"></div>
+        <div id="music-track" data-label="♪ Muziek"></div>
         <div id="marker" hidden></div>
         <div id="playhead"></div>
       </div>
     </div>
-    <p class="hint" data-i18n="hint_shortcuts"><strong>Sneltoetsen:</strong> Spatie = afspelen/pauze | S = knippen op de rode lijn | Delete = wissen | D = dupliceren | Ctrl+Z / Ctrl+Y = ongedaan / opnieuw. Sleep een blok om te verplaatsen en de randen om te trimmen.</p>
+    <p class="hint" data-i18n="hint_shortcuts"><strong>Sneltoetsen:</strong> Spatie = afspelen/pauze | S = knippen op de rode lijn | Delete = wissen | D = dupliceren | Ctrl+Z / Ctrl+Y = ongedaan / opnieuw. Sleep een blok om te verplaatsen en de randen om te trimmen. Muziek zet je met <strong>+ Muziek</strong> op het onderste spoor; sleep hem naar de plek waar hij moet beginnen.</p>
 
     <div id="clip-panel" hidden>
       <span id="c-name"></span>
@@ -132,6 +133,17 @@
       <div class="field">
         <label data-i18n="c_len_label">Lengte</label>
         <div id="c-len" class="muted"></div>
+      </div>
+      <div class="field" id="c-at-field" hidden>
+        <label for="c-at" data-i18n="c_at_label">Start op tijdlijn</label>
+        <input type="text" id="c-at">
+      </div>
+      <div class="field" id="c-vol-field" hidden>
+        <label for="c-vol" data-i18n="c_vol_label">Volume muziek</label>
+        <div class="vol-row">
+          <input type="range" id="c-vol" min="0" max="200" step="5" value="100">
+          <span id="c-vol-val" class="muted">100%</span>
+        </div>
       </div>
     </div>
   </section>
@@ -151,6 +163,13 @@
             <option value="square" data-i18n="opt_square">Vierkant (Post 1080x1080)</option>
           </select>
         </label>
+        <div class="field" id="orig-vol-field" hidden>
+          <label for="orig-vol" data-i18n="orig_vol_label">Volume origineel geluid (onder de muziek)</label>
+          <div class="vol-row">
+            <input type="range" id="orig-vol" min="0" max="100" step="5" value="100">
+            <span id="orig-vol-val" class="muted">100%</span>
+          </div>
+        </div>
         <div class="checks">
           <label class="check"><input type="checkbox" id="blur"> <span data-i18n="blur_label">Geblurde achtergrond</span></label>
           <label class="check"><input type="checkbox" id="audio-only"> <span data-i18n="audio_only_label">Alleen audio (MP3)</span></label>
