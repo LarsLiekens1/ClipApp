@@ -1895,6 +1895,49 @@ def video_graph(w, h, blur):
     return f"[0:v]{fit},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black{tail}[v]"
 
 
+def parse_music(data, srcs):
+    """Muziekspoor uit de editor: [(bron, start, einde, positie op tijdlijn, volume), ...]."""
+    music = []
+    for m in data.get("music") or []:
+        s = srcs[str(m["src"])]
+        if not s.get("has_audio"):
+            raise ValueError(f"{s['name']} heeft geen geluid en kan niet als muziek gebruikt worden.")
+        start = max(0.0, float(m["start"]))
+        end = min(float(s["duration"]), float(m["end"]))
+        at = max(0.0, float(m.get("at", 0)))
+        volume = float(m.get("volume", 1))
+        if not (0 <= volume <= 2):
+            raise ValueError("Het volume van de muziek moet tussen 0% en 200% liggen.")
+        if end - start < 0.05:
+            raise ValueError("Een muziekstuk is te kort of ligt buiten het bestand.")
+        music.append((s, start, end, at, volume))
+    return music
+
+
+def music_mix(music, first_input, total_len, original_volume):
+    """FFmpeg-filter dat het originele geluid ([0:a]) mengt met de muziek.
+    Geeft (filtertekst, extra invoer-argumenten) terug; het resultaat heet [aout]."""
+    inputs, parts, labels = [], [f"[0:a]volume={original_volume:.3f}[a0]"], ["[a0]"]
+    for k, (s, start, end, at, volume) in enumerate(m for m in music if m[3] < total_len - 0.05):
+        length = min(end - start, total_len - at)     # muziek na het einde van de video valt weg
+        fade_in = min(0.3, length / 4)
+        fade_out = min(0.8, length / 4)
+        inputs += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", s["path"]]
+        delay = int(round(at * 1000))
+        parts.append(
+            f"[{first_input + k}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+            f"volume={volume:.3f},afade=t=in:st=0:d={fade_in:.3f},"
+            f"afade=t=out:st={length - fade_out:.3f}:d={fade_out:.3f},"
+            f"adelay={delay}:all=1[m{k}]")
+        labels.append(f"[m{k}]")
+    if len(labels) == 1:
+        parts[0] = f"[0:a]volume={original_volume:.3f}[aout]"
+    else:
+        parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:"
+                     "dropout_transition=0:normalize=0[aout]")
+    return ";".join(parts), inputs
+
+
 @app.post("/api/editor/export")
 def editor_export():
     """Editor-export; per taak één tegelijk (ze delen de map ed_tmp)."""
@@ -1916,12 +1959,18 @@ def editor_export_job(data):
             if end - start < 0.05:
                 raise ValueError("Een stuk is te kort of ligt buiten het bestand.")
             items.append((s, start, end))
+        music = parse_music(data, srcs)
+        original_volume = float(data.get("original_volume", 1))
+        if not (0 <= original_volume <= 1):
+            raise ValueError("Het volume van het originele geluid moet tussen 0% en 100% liggen.")
     except KeyError:
         return jsonify(error="Een bronbestand is niet gevonden. Voeg het opnieuw toe."), 400
     except (ValueError, TypeError) as e:
         return jsonify(error=str(e)), 400
     if not items:
         return jsonify(error="De tijdlijn is leeg."), 400
+    for m in music:
+        m[0]["path"] = str(d / m[0]["file"])
 
     # alleen audio als er alleen audiostukken zijn, of als je dat zelf kiest
     audio_only = bool(data.get("audio_only")) or not any(s["kind"] == "video" for s, _, _ in items)
@@ -1981,20 +2030,32 @@ def editor_export_job(data):
             lines.append(f"file '{seg}'")
 
         (tmp / "list.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        t = step(n + 1, n + 1, "Stukken samenvoegen...")
+        t = step(n + 1, n + 1, "Stukken samenvoegen" + (" en muziek mengen..." if music else "..."))
         final = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt"]
+        if watermark:
+            final += ["-loop", "1", "-i", str(watermark)]
+        mix = None
+        if music or original_volume < 0.999:
+            log(f"Muziek: {len(music)} stuk(ken), origineel geluid op {original_volume:.0%}.")
+            mix, music_inputs = music_mix(music, 2 if watermark else 1, total_len, original_volume)
+            final += music_inputs
+        audio_map = ["-map", "[aout]"] if mix else ["-map", "0:a:0"]
         if audio_only:
-            final += ["-c:a", "libmp3lame", "-q:a", "2"]
+            if mix:
+                final += ["-filter_complex", mix]
+            final += [*audio_map, "-c:a", "libmp3lame", "-q:a", "2"]
         elif watermark:
-            final += ["-loop", "1", "-i", str(watermark),
-                      "-filter_complex",
-                      "[1:v]format=rgba,scale=420:420:force_original_aspect_ratio=decrease[wm];"
-                      f"[0:v][wm]overlay=(W-w)*{watermark_x:.6f}:(H-h)*{watermark_y:.6f}:format=auto[v]",
-                      "-map", "[v]", "-map", "0:a:0", "-c:v", "libx264",
+            graph = ("[1:v]format=rgba,scale=420:420:force_original_aspect_ratio=decrease[wm];"
+                     f"[0:v][wm]overlay=(W-w)*{watermark_x:.6f}:(H-h)*{watermark_y:.6f}:format=auto[v]")
+            final += ["-filter_complex", graph + (";" + mix if mix else ""),
+                      "-map", "[v]", *audio_map, "-c:v", "libx264",
                       "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "192k",
                       "-shortest", "-movflags", "+faststart"]
         else:                                               # beeld kopieren, geluid een keer netjes coderen
-            final += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+            if mix:
+                final += ["-filter_complex", mix]
+            final += ["-map", "0:v", *audio_map, "-c:v", "copy",
+                      "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
         run_ffmpeg(final + [str(d / out_name)], total_len, cwd=tmp)
         step_done(t)
     except Exception as e:
