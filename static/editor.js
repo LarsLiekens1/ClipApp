@@ -17,6 +17,15 @@ const I18N = {
     drop_hint: "of sleep bestanden hierheen",
     no_sources: "Nog geen bestanden geüpload.",
     btn_add_to_timeline: "+ Toevoegen",
+    btn_add_music: "+ Muziek",
+    btn_add_music_title: "Op het muziekspoor onder de video zetten",
+    music_lane: "♪ Muziek",
+    c_at_label: "Start op tijdlijn",
+    c_vol_label: "Volume muziek",
+    orig_vol_label: "Volume origineel geluid (onder de muziek)",
+    err_music_no_audio: "Dit bestand heeft geen geluid, dus het kan niet op het muziekspoor.",
+    err_music_at: "Vul een geldige starttijd op de tijdlijn in, bijvoorbeeld 0:05.",
+    msg_music_beyond: "Let op: muziek na het einde van de video wordt bij het exporteren afgeknipt.",
     b_split: "Knippen (S)",
     b_split_title: "Knippen op de afspeelkop (S)",
     b_del: "Wissen",
@@ -83,6 +92,15 @@ const I18N = {
     drop_hint: "or drag files here",
     no_sources: "No files uploaded yet.",
     btn_add_to_timeline: "+ Add",
+    btn_add_music: "+ Music",
+    btn_add_music_title: "Put on the music track below the video",
+    music_lane: "♪ Music",
+    c_at_label: "Start on timeline",
+    c_vol_label: "Music volume",
+    orig_vol_label: "Original sound volume (under the music)",
+    err_music_no_audio: "This file has no sound, so it can't go on the music track.",
+    err_music_at: "Enter a valid start time on the timeline, e.g. 0:05.",
+    msg_music_beyond: "Note: music after the end of the video is cut off when exporting.",
     b_split: "Split (S)",
     b_split_title: "Split at playhead (S)",
     b_del: "Delete",
@@ -177,6 +195,7 @@ function setLanguage(lang) {
 
   syncPlayBtn();
   renderBin();
+  $('#music-track').dataset.label = t('music_lane');
 }
 
 document.querySelectorAll('.lang-btn').forEach(btn => {
@@ -195,6 +214,8 @@ const sources = {};
 const waveformImages = {};
 let clips = [];
 let sel = -1;
+let music = [];          // muziekspoor: [{id, src, start, end, at, volume}]
+let msel = -1;           // geselecteerd muziekblok
 let pps = 40;
 let tpos = 0;
 let playing = false;
@@ -236,14 +257,18 @@ function locate(t) {
 }
 
 // ---------- history ----------
-const snap = () => JSON.stringify({ clips, sel });
+const snap = () => JSON.stringify({ clips, sel, music, msel });
 function commit() {
   stop();
   history.push(snap());
   if (history.length > 100) history.shift();
   future = [];
 }
-function restore(str) { const o = JSON.parse(str); clips = o.clips; sel = o.sel; render(); }
+function restore(str) {
+  const o = JSON.parse(str);
+  clips = o.clips; sel = o.sel; music = o.music || []; msel = o.msel == null ? -1 : o.msel;
+  render();
+}
 function undo() { if (!history.length) return; stop(); future.push(snap()); restore(history.pop()); }
 function redo() { if (!future.length) return; stop(); history.push(snap()); restore(future.pop()); }
 
@@ -254,9 +279,23 @@ function addSource(id) {
   commit();
   clips.push({ id: nextId++, src: id, start: 0, end: s.duration });
   sel = clips.length - 1;
+  msel = -1;
   render();
 }
+const musicEnd = () => music.reduce((a, m) => Math.max(a, m.at + dur(m)), 0);
+function addMusic(id) {
+  const s = sources[id];
+  if (!s) return;
+  if (!s.has_audio) return setStatus(t('err_music_no_audio'), true);
+  commit();
+  music.push({ id: nextId++, src: id, start: 0, end: s.duration, at: musicEnd(), volume: 1 });
+  msel = music.length - 1;
+  sel = -1;
+  render();
+  if (clips.length && musicEnd() > total() + 0.05) setStatus(t('msg_music_beyond'));
+}
 function split() {
+  if (msel >= 0) return splitMusic();
   if (!clips.length) return;
   const { i, off } = locate(tpos);
   const c = clips[i];
@@ -268,7 +307,25 @@ function split() {
   sel = i + 1;
   render();
 }
+function splitMusic() {
+  const m = music[msel];
+  const off = tpos - m.at;
+  if (off < 0.1 || dur(m) - off < 0.1) return setStatus(t('err_split_pos'), true);
+  setStatus('');
+  commit();
+  const cut = m.start + off;
+  music.splice(msel, 1, { ...m, id: nextId++, end: cut },
+               { ...m, id: nextId++, start: cut, at: m.at + off });
+  msel++;
+  render();
+}
 function removeClip() {
+  if (msel >= 0) {
+    commit();
+    music.splice(msel, 1);
+    msel = -1;
+    return render();
+  }
   if (sel < 0) return;
   commit();
   clips.splice(sel, 1);
@@ -276,6 +333,13 @@ function removeClip() {
   render();
 }
 function duplicateClip() {
+  if (msel >= 0) {
+    commit();
+    const m = music[msel];
+    music.push({ ...m, id: nextId++, at: m.at + dur(m) });
+    msel = music.length - 1;
+    return render();
+  }
   if (sel < 0) return;
   commit();
   clips.splice(sel + 1, 0, { ...clips[sel], id: nextId++ });
@@ -300,6 +364,7 @@ function moveClip(dir) {
   render();
 }
 function setBounds() {
+  if (msel >= 0) return setMusicBounds();
   const c = clips[sel];
   if (!c) return;
   const a = parse($('#c-start').value), b = parse($('#c-end').value);
@@ -311,6 +376,24 @@ function setBounds() {
   setStatus('');
   commit();
   c.start = a; c.end = Math.min(b, max);
+  render();
+}
+
+function setMusicBounds() {
+  const m = music[msel];
+  const a = parse($('#c-start').value), b = parse($('#c-end').value), at = parse($('#c-at').value);
+  const max = sources[m.src].duration;
+  if (isNaN(a) || isNaN(b) || a < 0 || b > max + 0.01 || b - a < 0.1) {
+    setStatus(t('err_trim_range', { max: fmt(max) }), true);
+    return renderPanel();
+  }
+  if (isNaN(at) || at < 0) {
+    setStatus(t('err_music_at'), true);
+    return renderPanel();
+  }
+  setStatus('');
+  commit();
+  m.start = a; m.end = Math.min(b, max); m.at = at;
   render();
 }
 
@@ -339,7 +422,17 @@ function renderBin() {
     const add = document.createElement('button');
     add.innerHTML = t('btn_add_to_timeline');
     add.onclick = () => addSource(s.id);
-    li.append(info, add);
+    const actions = document.createElement('div');
+    actions.className = 'src-actions';
+    actions.appendChild(add);
+    if (s.has_audio) {
+      const addM = document.createElement('button');
+      addM.textContent = t('btn_add_music');
+      addM.title = t('btn_add_music_title');
+      addM.onclick = () => addMusic(s.id);
+      actions.appendChild(addM);
+    }
+    li.append(info, actions);
     ul.appendChild(li);
   });
 }
@@ -365,7 +458,7 @@ function drawWaveform(canvas, source, clip) {
 
 function renderTimeline() {
   const track = $('#track');
-  const width = Math.max(total() * pps + 240, $('#tl-scroll').clientWidth);
+  const width = Math.max(Math.max(total(), musicEnd()) * pps + 240, $('#tl-scroll').clientWidth);
   $('#tl-inner').style.width = width + 'px';
   track.innerHTML = '';
   clips.forEach((c, i) => {
@@ -394,8 +487,40 @@ function renderTimeline() {
     b.addEventListener('pointerdown', e => onBlockDown(e, i));
     track.appendChild(b);
   });
+  renderMusicLane();
   drawRuler(width);
   drawPlayhead();
+}
+
+function renderMusicLane() {
+  const lane = $('#music-track');
+  lane.querySelectorAll('.clip').forEach(el => el.remove());
+  music.forEach((m, j) => {
+    const s = sources[m.src];
+    const b = document.createElement('div');
+    b.className = 'clip music' + (j === msel ? ' sel' : '');
+    b.style.left = m.at * pps + 'px';
+    b.style.width = Math.max(dur(m) * pps, 8) + 'px';
+    if (s.waveform_url && dur(m) * pps >= 36) {
+      const waveform = document.createElement('canvas');
+      waveform.className = 'waveform';
+      waveform.width = 300;
+      waveform.height = 40;
+      b.appendChild(waveform);
+      drawWaveform(waveform, s, m);
+    }
+    const label = document.createElement('div');
+    label.className = 'label';
+    label.textContent = s.name;
+    const small = document.createElement('small');
+    small.textContent = `${fmt(dur(m))} · ${Math.round((m.volume == null ? 1 : m.volume) * 100)}%`;
+    label.appendChild(small);
+    const hl = document.createElement('div'); hl.className = 'handle l'; hl.dataset.side = 'l';
+    const hr = document.createElement('div'); hr.className = 'handle r'; hr.dataset.side = 'r';
+    b.append(hl, label, hr);
+    b.addEventListener('pointerdown', e => onMusicDown(e, j));
+    lane.appendChild(b);
+  });
 }
 
 function drawRuler(width) {
@@ -417,22 +542,32 @@ function drawPlayhead() {
 }
 
 function renderPanel() {
-  const c = clips[sel];
+  const m = music[msel];
+  const c = m || clips[sel];
   $('#clip-panel').hidden = !c;
+  $('#c-at-field').hidden = !m;
+  $('#c-vol-field').hidden = !m;
+  $('#orig-vol-field').hidden = !music.length;
   if (!c) return;
-  $('#c-name').textContent = sources[c.src].name;
+  $('#c-name').textContent = (m ? '♪ ' : '') + sources[c.src].name;
   $('#c-start').value = fmt(c.start);
   $('#c-end').value = fmt(c.end);
   $('#c-len').textContent = fmt(dur(c));
+  if (m) {
+    const vol = Math.round((m.volume == null ? 1 : m.volume) * 100);
+    $('#c-at').value = fmt(m.at);
+    $('#c-vol').value = vol;
+    $('#c-vol-val').textContent = vol + '%';
+  }
 }
 
 function updateButtons() {
-  const has = sel >= 0;
-  $('#b-split').disabled = !clips.length;
+  const has = sel >= 0 || msel >= 0;
+  $('#b-split').disabled = !clips.length && msel < 0;
   $('#b-del').disabled = !has;
   $('#b-dup').disabled = !has;
-  $('#b-left').disabled = !has || sel === 0;
-  $('#b-right').disabled = !has || sel === clips.length - 1;
+  $('#b-left').disabled = sel < 0 || sel === 0;
+  $('#b-right').disabled = sel < 0 || sel === clips.length - 1;
   $('#b-undo').disabled = !history.length;
   $('#b-redo').disabled = !future.length;
   $('#play').disabled = !clips.length;
@@ -443,8 +578,58 @@ function xOnTimeline(e) { return e.clientX - $('#tl-inner').getBoundingClientRec
 
 function selectOnly(i) {
   sel = i;
+  msel = -1;
   $('#track').querySelectorAll('.clip').forEach((b, k) => b.classList.toggle('sel', k === i));
+  $('#music-track').querySelectorAll('.clip').forEach(b => b.classList.remove('sel'));
   renderPanel(); updateButtons();
+}
+
+function selectMusic(j) {
+  msel = j;
+  sel = -1;
+  $('#track').querySelectorAll('.clip').forEach(b => b.classList.remove('sel'));
+  $('#music-track').querySelectorAll('.clip').forEach((b, k) => b.classList.toggle('sel', k === j));
+  renderPanel(); updateButtons();
+}
+
+// muziekblok: vrij verschuiven over de tijdlijn en de randen trimmen
+function onMusicDown(e, j) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  selectMusic(j);
+  const x0 = e.clientX, m0 = { ...music[j] }, max = sources[m0.src].duration;
+  const side = e.target.dataset.side;
+  let changed = false;
+  const move = ev => {
+    const dt = (ev.clientX - x0) / pps;
+    if (!changed && Math.abs(ev.clientX - x0) < 5) return;
+    if (!changed) { commit(); changed = true; }
+    const m = music[j];
+    if (side === 'l') {
+      const start = clamp(m0.start + dt, Math.max(0, m0.start - m0.at), m0.end - 0.1);
+      m.start = start;
+      m.at = m0.at + (start - m0.start);
+    } else if (side === 'r') {
+      m.end = clamp(m0.end + dt, m0.start + 0.1, max);
+    } else {
+      m.at = Math.max(0, m0.at + dt);
+    }
+    renderTimeline();
+    renderPanel();
+  };
+  const up = ev => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    if (!changed && !side) {                  // gewoon klikken: daarheen spoelen
+      const box = $('#tl-inner').getBoundingClientRect();
+      stop();
+      seek((ev.clientX - box.left) / pps);
+      return;
+    }
+    render();
+  };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
 }
 
 function onBlockDown(e, i) {
@@ -519,7 +704,7 @@ function startDrag(e, i) {
 }
 
 $('#tl-inner').addEventListener('pointerdown', e => {
-  if (e.target.id === 'ruler' || e.target.id === 'track' || e.target.id === 'tl-inner') {
+  if (['ruler', 'track', 'music-track', 'tl-inner'].includes(e.target.id)) {
     stop();
     seek(xOnTimeline(e) / pps);
   }
@@ -577,6 +762,29 @@ function syncPlayBtn() {
     : `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> ${t('btn_play')}`;
 }
 
+// muziek in de preview: een apart audio-element dat met de afspeelkop meeloopt
+const musicAudio = new Audio();
+musicAudio.preload = 'auto';
+function syncMusic() {
+  const active = playing ? music.find(m => tpos >= m.at && tpos < m.at + dur(m)) : null;
+  video.volume = music.length ? Number($('#orig-vol').value) / 100 : 1;
+  if (!active) {
+    if (!musicAudio.paused) musicAudio.pause();
+    return;
+  }
+  const s = sources[active.src];
+  const want = active.start + (tpos - active.at);
+  if (musicAudio.dataset.src !== s.url) {
+    musicAudio.dataset.src = s.url;
+    musicAudio.src = s.url;
+  }
+  if (musicAudio.readyState >= 1 && Math.abs(musicAudio.currentTime - want) > 0.3) {
+    musicAudio.currentTime = want;
+  }
+  musicAudio.volume = Math.min(1, active.volume == null ? 1 : active.volume);
+  if (musicAudio.paused) musicAudio.play().catch(() => {});
+}
+
 function tick() {
   if (playing && clips[cur] && !pending) {
     const c = clips[cur], t = video.currentTime;
@@ -592,6 +800,7 @@ function tick() {
     const sc = $('#tl-scroll'), x = tpos * pps;
     if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft) sc.scrollLeft = Math.max(0, x - 80);
   }
+  syncMusic();
   drawWatermarkPreview();
   requestAnimationFrame(tick);
 }
@@ -625,7 +834,11 @@ function upload(file) {
       syncWatermarkControls();
       sources[data.source.id] = data.source;
       row.remove();
-      addSource(data.source.id);
+      if (data.source.kind === 'audio' && clips.some(c => sources[c.src].kind === 'video')) {
+        addMusic(data.source.id);
+      } else {
+        addSource(data.source.id);
+      }
       resolve();
     };
     xhr.send(fd);
@@ -650,6 +863,15 @@ $('#b-right').onclick = () => moveClip(1);
 $('#b-undo').onclick = undo;
 $('#b-redo').onclick = redo;
 $('#c-start').onchange = setBounds;
+$('#c-at').onchange = setBounds;
+$('#c-vol').oninput = e => { $('#c-vol-val').textContent = e.target.value + '%'; };
+$('#c-vol').onchange = e => {
+  if (msel < 0) return;
+  commit();
+  music[msel].volume = Number(e.target.value) / 100;
+  render(false);
+};
+$('#orig-vol').oninput = e => { $('#orig-vol-val').textContent = e.target.value + '%'; };
 $('#c-end').onchange = setBounds;
 $('#zoom').oninput = e => { pps = Number(e.target.value); render(false); };
 $('#audio-only').onchange = e => {
@@ -804,6 +1026,9 @@ $('#export-btn').onclick = async () => {
     const data = await runTask('/api/editor/export', {
       job,
       clips: clips.map(c => ({ src: c.src, start: c.start, end: c.end })),
+      music: music.map(m => ({ src: m.src, start: m.start, end: m.end, at: m.at,
+                               volume: m.volume == null ? 1 : m.volume })),
+      original_volume: Number($('#orig-vol').value) / 100,
       format: $('#format').value,
       blur: $('#blur').checked,
       audio_only: $('#audio-only').checked,

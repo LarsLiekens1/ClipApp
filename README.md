@@ -198,6 +198,15 @@ Open **Tijdlijn Editor** om lokale bestanden toe te voegen. De editor accepteert
 - **Geblurde achtergrond:** vul het gekozen videoformaat met een vervaagde achtergrond.
 - **Watermark:** plaats een afbeelding op de video; deze optie is beschikbaar voor video-export in 9:16.
 
+### Muziek onder je video
+
+De tijdlijn heeft twee sporen: bovenaan je video's, eronder een **muziekspoor**.
+
+- Klik bij een bestand op **+ Muziek** om het op het muziekspoor te zetten. Een audiobestand (MP3, WAV, ...) dat je toevoegt terwijl er al video op de tijdlijn staat, komt daar automatisch.
+- Sleep een muziekblok naar de plek waar de muziek moet beginnen, sleep de randen om te trimmen en knip met **S** op de rode lijn. Je kunt meerdere muziekstukken achter of over elkaar zetten.
+- Kies per muziekblok het **volume** (0–200%) en bij het exporteren het **volume van het originele geluid** (bijvoorbeeld 30% zodat de muziek de spraak niet overstemt, of 0% voor alleen muziek).
+- In de preview speelt de muziek mee. Bij het exporteren wordt alles samengemengd met een korte fade-in en fade-out; muziek die langer duurt dan de video wordt afgeknipt.
+
 ## Video mailen
 
 Video mailen is optioneel en werkt alleen met de lokale desktopstart via `python start.py` of `ClipAPP.bat`. Het gebruikt Google OAuth; ClipAPP vraagt niet om je Google-wachtwoord.
